@@ -126,3 +126,30 @@ fn the_ring_keeps_no_more_than_the_lead() {
     let lead_blocks = (SR as f64 * LEAD_S / BLOCK_FRAMES as f64).ceil() as u64;
     assert!(calls.load(Ordering::Relaxed) <= lead_blocks + 1, "mixed {} blocks", calls.load(Ordering::Relaxed));
 }
+
+/// Playback mixes on its own rayon pool, never rayon's global one: frame rendering keeps the global
+/// pool busy while video plays, and a block whose tracks queue behind it there plays as crackle and
+/// dropouts. Every block, the first included, mixes on a thread of the mixing pool.
+#[test]
+fn mixes_on_its_own_pool_not_the_global_one() {
+    let off_pool = Arc::new(AtomicU64::new(0));
+    let calls = Arc::new(AtomicU64::new(0));
+    let mixer = {
+        let (off_pool, calls) = (off_pool.clone(), calls.clone());
+        move |_cursor: i64, buf: &mut [f32], _ch: usize| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            let in_pool = rayon::current_thread_index().is_some();
+            let mixing_thread = std::thread::current().name().is_some_and(|n| n.starts_with("filmcraft-audio-mix-"));
+            if !(in_pool && mixing_thread) {
+                off_pool.fetch_add(1, Ordering::Relaxed);
+            }
+            buf.fill(0.0);
+        }
+    };
+    let stats = Arc::new(AudioStats::default());
+    let mut fill = spawn(mixer, 0, SR, 2, stats);
+    play(&mut fill, 2, 20);
+    drop(fill);
+    assert!(calls.load(Ordering::Relaxed) > 1, "the mixer ran");
+    assert_eq!(off_pool.load(Ordering::Relaxed), 0, "every block mixed on the mixing pool");
+}

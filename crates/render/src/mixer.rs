@@ -929,29 +929,34 @@ pub(crate) fn mix_graph_at(
     // tracks: independent, in parallel
     let ntr = plan.strips.iter().take_while(|s| s.kind == Kind::Track).count();
     let (track_states, rest) = st.strips.split_at_mut(ntr);
-    let track_outs: Vec<Option<StripOut>> = track_states
-        .par_iter_mut()
-        .enumerate()
-        .map(|(si, ss)| {
-            let s = &plan.strips[si];
-            if s.silent {
-                ss.delays.iter_mut().for_each(DelayLine::clear);
-                return None;
-            }
-            let has_clips = s.track.items.iter().any(|i| i.enabled && i.range().overlaps(&range));
-            if !has_clips && s.pre.is_empty() && s.post.is_empty() && ss.delays.iter().all(DelayLine::is_empty) {
-                return None;
-            }
-            let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
-                v.resize(s.width, vec![0.0; total]);
-                v
-            } else {
-                silent(s.width, total)
-            };
-            Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
-        })
-        .collect();
+    let mix_track = |(si, ss): (usize, &mut StripState)| -> Option<StripOut> {
+        let s = &plan.strips[si];
+        if s.silent {
+            ss.delays.iter_mut().for_each(DelayLine::clear);
+            return None;
+        }
+        let has_clips = s.track.items.iter().any(|i| i.enabled && i.range().overlaps(&range));
+        if !has_clips && s.pre.is_empty() && s.post.is_empty() && ss.delays.iter().all(DelayLine::is_empty) {
+            return None;
+        }
+        let input = if has_clips {
+            let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
+            v.resize(s.width, vec![0.0; total]);
+            v
+        } else {
+            silent(s.width, total)
+        };
+        Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
+    };
+    // Tracks are independent and mix in parallel, but only on a thread of a rayon pool (playback's
+    // own mixing pool, an export worker). Called from anywhere else (the UI thread's meters, the
+    // audio device's scrub callback) `par_iter_mut` queues behind the frame rendering that keeps
+    // the global pool busy during playback, and a block that waits there plays as a dropout.
+    let track_outs: Vec<Option<StripOut>> = if rayon::current_thread_index().is_some() {
+        track_states.par_iter_mut().enumerate().map(mix_track).collect()
+    } else {
+        track_states.iter_mut().enumerate().map(mix_track).collect()
+    };
     let deliver = |o: StripOut, si: usize, bus: &mut Vec<Option<Bus>>, meters: &mut Vec<(TrackId, Vec<f32>)>| {
         meters.push((plan.strips[si].track.id, o.meter));
         for (ri, sig) in o.routes {

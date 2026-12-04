@@ -286,8 +286,22 @@ impl CpalOut {
         }
         self.rate = cfg.sample_rate().0;
         self.channels = cfg.channels();
-        let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
-        stream.play().map_err(|e| e.to_string())?;
+        let opened = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), self.played.clone(), self.health.clone())
+            .and_then(|stream| stream.play().map(|()| stream).map_err(|e| e.to_string()));
+        let stream = match opened {
+            Ok(stream) => stream,
+            // A device can list a buffer range and still refuse a size inside it (ALSA plugins,
+            // JACK, some USB interfaces want a multiple of their own period): play with the
+            // device's own buffer size instead of playing nothing.
+            Err(e) if config.buffer_size != cpal::BufferSize::Default => {
+                log::warn!("audio output refused a {}-frame buffer ({e}); using the device's default", self.hw.buffer_size);
+                config.buffer_size = cpal::BufferSize::Default;
+                let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
+                stream.play().map_err(|e| e.to_string())?;
+                stream
+            }
+            Err(e) => return Err(e),
+        };
         self.stream = Some(stream);
         Ok(())
     }

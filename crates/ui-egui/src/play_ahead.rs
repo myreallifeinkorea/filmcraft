@@ -16,8 +16,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// How far ahead of the device the mixer keeps the ring (s). Edits made while playing are heard
-/// this much later.
-pub const LEAD_S: f64 = 0.2;
+/// this much later. 0.2 s was too little once video playback loads the CPU: the mixing thread
+/// was held off for longer than that at busy spots (cuts with transitions, a second video layer)
+/// and the sound dropped out for 20–60 ms at a time, heard as crackle.
+pub const LEAD_S: f64 = 0.35;
 /// Frames mixed per block on the mixing thread.
 pub const BLOCK_FRAMES: usize = 1024;
 /// Ceiling on mixed channels (large interfaces and aggregate devices stay well under it).
@@ -119,6 +121,29 @@ impl Drop for StopOnDrop {
     }
 }
 
+/// The threads playback mixes its tracks on, apart from rayon's global pool. Frame rendering keeps
+/// the global pool busy while video plays, and rayon runs work handed in from outside a pool after
+/// the work already queued there, so a block mixed through it waited behind whole frames: tens to
+/// hundreds of milliseconds against the block's 21 ms, the ring ran dry, and the sound broke up
+/// into crackle and dropouts.
+fn mix_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("filmcraft-audio-mix-{i}")).build().ok()
+    })
+    .as_ref()
+}
+
+/// Run `f` on the mixing pool (the calling thread joins it until `f` returns), or here when the
+/// pool could not start.
+fn in_mix_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    match mix_pool() {
+        Some(pool) => pool.install(f),
+        None => f(),
+    }
+}
+
 /// Mixes `mix(cursor, buf, channels)` (interleaved frames from device frame `cursor`) on its own
 /// thread, from `start`, and returns the device callback that plays it (`fill(buf, channels)`).
 /// The first block is mixed before this returns, so playback starts with sound. The thread runs
@@ -132,7 +157,7 @@ where
     let lead = ((sample_rate as f64 * LEAD_S) as usize).max(BLOCK_FRAMES * 2);
     let ring = Arc::new(Ring::new(lead * ch));
     let mut block = vec![0.0; BLOCK_FRAMES * ch];
-    mix(start, &mut block, ch);
+    in_mix_pool(|| mix(start, &mut block, ch));
     ring.push(&block);
     // Frames the callback played as silence that the mixer has not skipped yet.
     let skip = Arc::new(AtomicU64::new(0));
@@ -158,7 +183,7 @@ where
             }
         };
         let spawned = std::thread::Builder::new().name("filmcraft-audio-mix".into()).spawn(move || {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).is_err() {
+            if in_mix_pool(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))).is_err() {
                 log::error!("audio mixing stopped after a panic; playback continues silent");
             }
         });
