@@ -36,6 +36,9 @@ impl FilmcraftApp {
             return;
         }
         let mut take_focused = false;
+        if self.ui.focused == PanelKind::Text && !ctx.text_edit_focused() && self.dialog.is_none() {
+            take_focused = panels::text::transcript_keys(self, ctx);
+        }
         if self.ui.focused == PanelKind::Script && !ctx.text_edit_focused() && self.dialog.is_none() {
             take_focused = panels::script::preview_arrow_keys(self, ctx);
             let pasted = ctx.input_mut(|input| {

@@ -547,6 +547,31 @@ pub struct UiState {
     /// Text panel ▸ Transcript: the running background transcription (`transcript.generate`).
     #[serde(skip)]
     pub transcript_job: Option<u64>,
+    /// Text panel ▸ Transcript: silences at least this long (s) show as pause markers between words.
+    #[serde(default = "default_min_pause")]
+    pub transcript_min_pause: f32,
+    /// Text panel ▸ Transcript: the selected pause marker (the pause after this word index).
+    #[serde(skip)]
+    pub transcript_pause_sel: Option<usize>,
+    /// Text panel ▸ Transcript: the search hit the next/previous buttons are on, and the matches
+    /// for the query and word count they were found for.
+    #[serde(skip)]
+    pub transcript_hits: (String, usize, Vec<(usize, usize)>),
+    #[serde(skip)]
+    pub transcript_hit: usize,
+    /// Text panel ▸ Transcript: the word that has keyboard focus (arrows and Delete act on the
+    /// transcript while it does), and the egui id it was drawn with.
+    #[serde(skip)]
+    pub transcript_focus: Option<(usize, egui::Id)>,
+    /// Text panel ▸ Transcript: scroll this word into view on the next draw.
+    #[serde(skip)]
+    pub transcript_scroll_to: Option<usize>,
+    /// Text panel ▸ Transcript: the word a drag selection started on.
+    #[serde(skip)]
+    pub transcript_drag_anchor: Option<usize>,
+    /// Text panel ▸ Transcript: the playing word last scrolled into view.
+    #[serde(skip)]
+    pub transcript_followed: Option<usize>,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -1076,6 +1101,14 @@ impl Default for UiState {
             transcript_download_job: None,
             transcript_download_error: None,
             transcript_job: None,
+            transcript_min_pause: default_min_pause(),
+            transcript_pause_sel: None,
+            transcript_hits: Default::default(),
+            transcript_hit: 0,
+            transcript_focus: None,
+            transcript_scroll_to: None,
+            transcript_drag_anchor: None,
+            transcript_followed: None,
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),
@@ -1115,4 +1148,9 @@ impl Default for UiState {
             cinema_prev_focus: None,
         }
     }
+}
+
+/// The shortest silence the Transcript tab shows as a pause marker (s).
+fn default_min_pause() -> f32 {
+    0.5
 }

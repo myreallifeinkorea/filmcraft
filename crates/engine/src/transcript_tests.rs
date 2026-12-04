@@ -209,3 +209,20 @@ fn generate_in_the_background_stores_when_the_job_finishes() {
     s.poll_persistence();
     assert!(!s.project.transcripts.contains_key(&item), "a cancelled transcription stores nothing");
 }
+
+/// `after` removes only the pause after that word, even one shorter than `minSeconds`, and the
+/// other pauses stay.
+#[test]
+fn remove_one_pause_after_a_word() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    // "Hello"(0.2-0.5) 0.1 s "um"(0.6-0.9) 0.1 s "world."(1.0-1.4) 1.2 s "Second"(2.6-3.0)
+    let before = s.active_sequence().unwrap().duration();
+    let r = s.execute("transcript.removePauses", json!({"after": 2, "keepSeconds": 0.1})).unwrap();
+    assert_eq!(r["removed"], 1, "{r}");
+    let shorter = s.active_sequence().unwrap().duration();
+    assert!(shorter < before - Tick::from_seconds_f64(0.9), "the long pause after `world.` went");
+    assert_eq!(words(&mut s).len(), 6, "no word was cut");
+    assert!(s.execute("transcript.removePauses", json!({"after": 5})).is_err(), "the last word has no pause after it");
+    s.active_sequence().unwrap().check().unwrap();
+}

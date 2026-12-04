@@ -147,3 +147,65 @@ fn transcribe_runs_in_the_background_and_shows_the_words() {
     assert!(!d.ids("text.transcript.search").is_empty(), "the tab now shows the transcript with its search field");
     assert!(d.harness.state().ui.transcript_job.is_none(), "the finished job is no longer tracked");
 }
+
+/// The word view marks pauses and filler words, and the keyboard edits from the text: Shift+Right
+/// extends the selection, Delete extracts the selected words, and Delete on a selected pause
+/// removes just that pause. The pause length setting decides which silences show as pauses.
+#[test]
+fn pauses_fillers_and_keyboard_editing() {
+    let mut d = Driver::demo();
+    let a = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    // "So um today we're going." 0.9 s "Calm evening." 0.3 s "Bye."
+    let spec = [
+        ("So", 0.1, 0.3),
+        ("um", 0.35, 0.55),
+        ("today", 0.6, 0.85),
+        ("we're", 0.9, 1.1),
+        ("going.", 1.1, 1.5),
+        ("Calm", 2.4, 2.7),
+        ("evening.", 2.7, 3.2),
+        ("Bye.", 3.5, 3.8),
+    ];
+    let words: Vec<Value> = spec.iter().map(|(w, s, e)| json!({"text": w, "start": tk(*s), "end": tk(*e), "speaker": 0})).collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    assert_eq!(d.ids("text.transcript.pause."), vec!["text.transcript.pause.4".to_string()], "only the 0.9 s silence is at least 0.5 s");
+    let label = |d: &mut Driver, id: &str| {
+        let els = d.ok("ui.elements", json!({"prefix": id}));
+        els.as_array().unwrap().iter().find(|e| e["id"] == id).map(|e| e["label"].as_str().unwrap_or_default().to_string()).unwrap_or_default()
+    };
+    assert!(label(&mut d, "text.transcript.word.1").contains("filler"), "`um` is marked as a filler word");
+    assert!(!label(&mut d, "text.transcript.word.2").contains("filler"));
+    d.harness.state_mut().ui.transcript_min_pause = 0.2;
+    d.frames(3);
+    assert_eq!(d.ids("text.transcript.pause.").len(), 2, "a shorter pause length shows the 0.3 s silence too");
+    d.harness.state_mut().ui.transcript_min_pause = 0.5;
+    d.frames(3);
+
+    let texts = |d: &mut Driver| -> Vec<String> {
+        let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+        r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str().map(str::to_string)).collect()
+    };
+    d.ok("ui.click", json!({"id": "text.transcript.word.2"}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Shift+ArrowRight"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((2, 3)), "Shift+Right extends the selection by a word");
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert_eq!(texts(&mut d), ["So", "um", "going.", "Calm", "evening.", "Bye."], "Delete extracted the selected words");
+
+    let before = d.harness.state().session.active_sequence().unwrap().duration();
+    let pause = d.ids("text.transcript.pause.");
+    d.ok("ui.click", json!({"id": pause[0]}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    let after = d.harness.state().session.active_sequence().unwrap().duration();
+    assert!(after < before - filmcraft_time::Tick::from_seconds_f64(0.5), "the pause was cut");
+    assert_eq!(texts(&mut d).len(), 6, "no word was cut with the pause");
+}

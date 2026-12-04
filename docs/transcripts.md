@@ -1,6 +1,13 @@
 # Transcripts and text-based editing
 
-FilmCraft's Text panel ▸ **Transcript** tab shows the dialogue of the open sequence as text. Select
+FilmCraft's Text panel ▸ **Transcript** tab shows the dialogue of the open sequence as text. Pauses
+show between the words as markers with their length (silences of at least the **Pauses from**
+setting, 0.5 s by default, from 0.1 s), and filler words show in italics on a tinted background.
+Click or drag across words to mark In/Out; Shift+Left/Right extend the selection by a word and
+Left/Right move it; Delete or Backspace extracts the selected words, or removes a selected pause
+marker; Esc clears the selection. The search field shows the number of matches with previous and
+next buttons that select each match. **Remove N pauses** and **Remove N filler words** ripple-delete
+every one shown, in one undo step. While playing, the word at the playhead stays in view. Select
 words to mark In/Out, then extract or lift them; remove filler words and long pauses in one step;
 turn the transcript into captions. Every action is an engine command (`transcript.*`), so the CLI,
 the control channel and MCP agents can do the same.
@@ -31,7 +38,7 @@ the control channel and MCP agents can do the same.
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
 | `transcript.renameSpeaker` | Rename a speaker by name (every transcript) or by index in one `item`. |
 | `transcript.removeFillers` | Ripple-delete filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). |
-| `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. |
+| `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides; `after` (a word index) removes only the pause after that word. |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
 | `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one as a background job with progress and cancel (`wait: true` blocks). |
 

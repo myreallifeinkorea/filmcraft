@@ -524,10 +524,19 @@ fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result
     Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
 }
 
+/// Ripple-delete pauses of at least `minSeconds`, keeping `keepSeconds` of air on both sides.
+/// With `after` (a word index) only the pause after that word goes, however short it is.
 fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
-    let words = sequence_words(s);
-    let min = Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0));
+    let mut words = sequence_words(s);
+    let mut min = Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0));
     let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15));
+    if let Some(i) = u64_p(p, "after").map(|i| i as usize) {
+        if i + 1 >= words.len() {
+            return Err(bad("transcript.removePauses", "`after` must be a word that has a word after it"));
+        }
+        words = words[i..=i + 1].to_vec();
+        min = Tick(1);
+    }
     let ranges = tx::find_pauses(&words, min, keep, s.sequence_rate());
     remove_ranges(s, "Remove Pauses", ranges)
 }
@@ -668,7 +677,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.removePauses",
             "Remove Pauses",
             &["Sequence", "Transcript"],
-            r#"{"minSeconds":f?,"keepSeconds":f?}"#,
+            r#"{"minSeconds":f?,"keepSeconds":f?,"after":word?}"#,
             has_transcript,
             remove_pauses,
             true,
