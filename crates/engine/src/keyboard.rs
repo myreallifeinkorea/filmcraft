@@ -6,7 +6,7 @@
 //! | `playhead.nextEditAnyTrack` / `playhead.prevEditAnyTrack` | Go to Next / Previous Edit Point on Any Track | Shift+Down / Shift+Up |
 //! | `playhead.selectedClipStart` / `playhead.selectedClipEnd` | Go to Selected Clip Start / End | Shift+Home / Shift+End |
 //! | `sequence.revealNested` | Reveal Nested Sequence | Cmd+Alt+F |
-//! | `timeline.selectClipAtPlayhead` | Select Clip at Playhead | D |
+//! | `timeline.selectClipAtPlayhead` | Select Clip at Playhead (the gap there when no clip is) | D |
 //! | `timeline.selectNextClip` / `timeline.selectPrevClip` | Select Next / Previous Clip | Cmd+Down / Cmd+Up |
 //! | `trim.extendPreviousEdit` / `trim.extendNextEdit` | Extend Previous / Next Edit To Playhead | Shift+Q / Shift+W |
 //! | `timeline.nudgeLeft` … `timeline.nudgeRight5` | Nudge Clip Selection Left / Right One / Five Frames | Cmd+Left, Cmd+Right, Cmd+Shift+Left, Cmd+Shift+Right (Timeline) |
@@ -76,7 +76,14 @@ pub fn go_to_edit(s: &mut Session, next: bool, any: bool) -> Result<Value> {
     let tg = s.targeting().targeted;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let only = (!any && !tg.is_empty()).then_some(tg.as_slice());
-    let edits = edits_on(seq, only);
+    // The playhead only rests on frame boundaries (`set_playhead` snaps down), but an edit point
+    // need not be on one: a sound clip ends on its last sample, a clip conformed from another
+    // frame rate between two frames. Comparing the raw edit with the snapped playhead found the
+    // same edit again on every press once the playhead had snapped back below it, so Down stopped
+    // short of the clip's end and never got past it. Compare the frames the playhead can land on.
+    let rate = seq.settings.frame_rate;
+    let mut edits: Vec<Tick> = edits_on(seq, only).into_iter().map(|e| rate.snap_nearest(e)).collect();
+    edits.dedup();
     let e = if next { edits.into_iter().find(|e| *e > t) } else { edits.into_iter().rev().find(|e| *e < t) };
     if let Some(e) = e {
         s.set_playhead(e);
@@ -143,6 +150,22 @@ fn select_clip_at_playhead(s: &mut Session) -> Result<Value> {
     let tg = s.targeting().targeted;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let ids: Vec<ClipId> = seq.all_tracks().filter(|tr| tg.contains(&tr.id)).filter_map(|tr| tr.item_at(t).map(|i| i.id)).collect();
+    // With no clip under the playhead it sits in the empty time between two clips: select that gap
+    // (on the lowest targeted video track that has one there, else the first audio track), so
+    // Delete closes it, as clicking the gap does.
+    if ids.is_empty() {
+        let gap_track = seq
+            .video_tracks
+            .iter()
+            .chain(seq.audio_tracks.iter())
+            .filter(|tr| tg.contains(&tr.id) && !tr.locked)
+            .find(|tr| edit::through::track_gaps(tr).iter().any(|g| g.contains(t)))
+            .map(|tr| tr.id);
+        if let Some(track) = gap_track {
+            return s.execute("timeline.selectGap", json!({"track": track.0, "time": t.0}));
+        }
+    }
+    s.state.gap_selection = None;
     s.state.selection = with_links(s, &ids);
     s.state.edit_points.clear();
     s.state.caption_selection.clear();

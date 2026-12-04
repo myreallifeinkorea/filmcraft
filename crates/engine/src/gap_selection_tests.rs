@@ -334,3 +334,66 @@ fn a_gap_blocked_by_a_sync_locked_clip_greys_out_ripple_delete() {
     assert_eq!(q.video_tracks[0].items[1].start, rate.tick_of(48), "the gap closed");
     assert_eq!(q.video_tracks[1].items[0].start, rate.tick_of(24), "V2, not sync-locked, stays put");
 }
+
+/// D with the playhead in the empty time between two clips selects that gap, so Delete closes it;
+/// on a clip it still selects the clip (and drops a gap selected before).
+#[test]
+fn d_in_a_gap_selects_the_gap_and_delete_closes_it() {
+    let mut s = Session::default();
+    let [(picture1, _), (picture2, sound2)] = two_clips(&mut s, [0, 96]);
+    let rate = s.sequence_rate();
+    let f = |n: i64| rate.tick_of(n);
+    // Down from the first clip lands on its end, the gap's first frame
+    s.set_playhead(f(10));
+    s.execute("playhead.nextEdit", json!({})).unwrap();
+    assert_eq!(s.playhead(), f(48));
+    s.execute("timeline.selectClipAtPlayhead", json!({})).unwrap();
+    let g = s.state.gap_selection.expect("D in a gap selects the gap");
+    assert_eq!((g.range.start, g.range.end()), (f(48), f(96)));
+    assert!(s.state.selection.is_empty());
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(range(&s, picture2).0, f(48), "Delete closes the gap");
+    assert_eq!(range(&s, sound2).0, f(48), "the sound follows");
+    // on a clip, D selects the clip and no gap
+    s.execute("timeline.selectGap", json!({"track": "V1", "frame": 5})).ok();
+    s.set_playhead(f(10));
+    s.execute("timeline.selectClipAtPlayhead", json!({})).unwrap();
+    assert!(s.state.selection.contains(&picture1));
+    assert!(s.state.gap_selection.is_none());
+}
+
+/// Edit points between two frames (a sound that ends on its last sample) must not trap Down / Up:
+/// the playhead snaps to a frame, so it must still move on to the next edit and reach the end.
+#[test]
+fn down_and_up_walk_past_edit_points_between_frames() {
+    let mut s = Session::default();
+    let [(_, sound1), _] = two_clips(&mut s, [0, 96]);
+    let rate = s.sequence_rate();
+    let f = |n: i64| rate.tick_of(n);
+    // the first sound runs 0.4 frame past its picture, as a camera's audio stream often does
+    let extra = filmcraft_time::Tick(rate.frame_duration().0 * 2 / 5);
+    s.edit_sequence("test", |q, _, _| {
+        let (tr, _) = q.find_item(sound1).unwrap();
+        let it = q.track_mut(tr).unwrap().items.iter_mut().find(|i| i.id == sound1).unwrap();
+        it.duration += extra;
+        Ok(())
+    })
+    .unwrap();
+    let sound_end = range(&s, sound1).1;
+    assert!(rate.snap(sound_end) != sound_end, "the sound ends between two frames");
+    s.set_playhead(Tick::ZERO);
+    let mut stops = Vec::new();
+    for _ in 0..8 {
+        s.execute("playhead.nextEdit", json!({})).unwrap();
+        stops.push(s.playhead());
+    }
+    assert!(stops.windows(2).all(|w| w[0] <= w[1]), "Down never goes back: {stops:?}");
+    assert!(stops.contains(&f(48)) && stops.contains(&f(96)), "Down gets past the sound's end to every cut: {stops:?}");
+    assert_eq!(*stops.last().unwrap(), f(144), "Down reaches the end of the last clip: {stops:?}");
+    s.execute("playhead.end", json!({})).unwrap();
+    let at_end = s.playhead();
+    for _ in 0..8 {
+        s.execute("playhead.prevEdit", json!({})).unwrap();
+    }
+    assert_eq!(s.playhead(), Tick::ZERO, "Up walks all the way back from the end ({at_end:?})");
+}
