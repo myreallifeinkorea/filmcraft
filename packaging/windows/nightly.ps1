@@ -84,7 +84,7 @@ try {
   $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
   # The same features the stable package and the Linux/macOS Nightly builds use (build.rs reads
   # FILMCRAFT_VERSION itself; FILMCRAFT_OVERRIDE_VERSION was never read here).
-  cargo build --release --locked -p filmcraft --features filmcraft/neural-voices --target $Target
+  cargo build --release --locked -p filmcraft --features filmcraft/neural-voices,filmcraft/whisper --target $Target
   if ($LASTEXITCODE -ne 0) { throw "nightly cargo build failed: $LASTEXITCODE" }
 } finally {
   $env:FILMCRAFT_BUILD_CHANNEL = $oldChannel

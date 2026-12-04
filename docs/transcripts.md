@@ -47,7 +47,9 @@ the word and starts the next one after the pause, and silence at the edges is tr
 what `transcript.removePauses` and the extract / lift cuts see. Speakers are labelled by
 clustering per-chunk MFCC statistics (`filmcraft_speech::diarize`); no model is involved.
 
-Both are **optional features**, off by default and never built for the web:
+Both are **optional features**, off by default in the crates and never built for the web. The
+desktop packages (release and nightly, built by the `packaging/` scripts) turn them on, so the
+shipped app can download a model and transcribe:
 
 - `whisper` (on `filmcraft-speech`, `filmcraft-engine`, and the `filmcraft` / `filmcraft-cli`
   apps, where it also enables downloads): candle inference.
