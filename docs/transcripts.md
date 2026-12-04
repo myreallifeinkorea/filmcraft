@@ -22,7 +22,7 @@ the control channel and MCP agents can do the same.
 
 | Command | What it does |
 |---|---|
-| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`. One undo step. |
+| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`, `wait` (default true). With `wait: false` it returns `{job}` at once and transcribes in the background with progress and cancel (`job.cancel`); the transcripts are stored, as one undo step, when the job finishes. One clip that fails does not stop the others (`failed`). One undo step. |
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
@@ -33,7 +33,7 @@ the control channel and MCP agents can do the same.
 | `transcript.removeFillers` | Ripple-delete filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). |
 | `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
-| `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one. |
+| `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one as a background job with progress and cancel (`wait: true` blocks). |
 
 ## Speech recognition
 
@@ -94,7 +94,7 @@ Apple-silicon laptop CPU).
 
 ## Limits
 
-- Transcription runs synchronously inside the command (no background job or progress bar yet).
+- The Transcript tab's Transcribe button runs in the background with a progress bar and Cancel. Automatic transcription on placement (off by default) still runs inside the placing command.
 - Track items that refer to a subclip are looked up by the subclip's id, so a transcript made for
   the parent media is not shown through subclip clips yet.
 - Word bounds are only moved across pauses. A start that the alignment places late inside

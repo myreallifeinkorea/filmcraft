@@ -544,6 +544,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: why the last speech-model download failed, shown until the next try.
     #[serde(skip)]
     pub transcript_download_error: Option<String>,
+    /// Text panel ▸ Transcript: the running background transcription (`transcript.generate`).
+    #[serde(skip)]
+    pub transcript_job: Option<u64>,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -1072,6 +1075,7 @@ impl Default for UiState {
             transcript_search: String::new(),
             transcript_download_job: None,
             transcript_download_error: None,
+            transcript_job: None,
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),

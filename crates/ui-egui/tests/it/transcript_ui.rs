@@ -114,3 +114,36 @@ fn transcribe_is_disabled_without_speech_to_text() {
     d.frames(3);
     assert_eq!(d.harness.state().session.history.undo.len(), undo, "nothing ran");
 }
+
+/// Transcribe runs in the background: the click returns at once with a job, the tab keeps
+/// drawing, and the words appear once the job finishes (stored by the per-frame poll).
+#[test]
+fn transcribe_runs_in_the_background_and_shows_the_words() {
+    let mut d = Driver::demo();
+    let a = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let at = |s: f64| a.source_in + filmcraft_time::Tick::from_seconds_f64(s);
+    let mut t = filmcraft_project::Transcript { language: "en".into(), ..Default::default() };
+    for (i, w) in ["Hello", "background", "world."].iter().enumerate() {
+        t.words.push(filmcraft_project::Word::new(*w, at(0.5 + i as f64 * 0.5), at(0.9 + i as f64 * 0.5)));
+    }
+    t.normalize();
+    d.harness.state_mut().session.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: t, id: "fixed".into() }));
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.generate"}));
+    let job = d.harness.state().ui.transcript_job;
+    assert!(job.is_some(), "the click started a background job");
+    for _ in 0..200 {
+        d.frames(1);
+        if !d.harness.state().session.project.transcripts.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    d.frames(3);
+    assert!(d.harness.state().session.project.transcripts.contains_key(&a.item), "the job's transcript was stored");
+    assert!(!d.ids("text.transcript.search").is_empty(), "the tab now shows the transcript with its search field");
+    assert!(d.harness.state().ui.transcript_job.is_none(), "the finished job is no longer tracked");
+}

@@ -179,3 +179,33 @@ fn generate_without_a_transcriber() {
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
 }
+
+/// `wait: false` returns a job at once and stores nothing until the job finishes; then one poll
+/// stores the transcript as one undo step. A job cancelled before it is stored changes nothing.
+#[test]
+fn generate_in_the_background_stores_when_the_job_finishes() {
+    let wait_for = |s: &Session, job: u64| {
+        let j = s.jobs.iter().find(|j| j.id == job).expect("the job is listed");
+        let t0 = std::time::Instant::now();
+        while !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
+            assert!(t0.elapsed().as_secs() < 30, "the job finishes");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let (mut s, item, _) = session();
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap();
+    let job = r["job"].as_u64().expect("a job id");
+    assert!(!s.project.transcripts.contains_key(&item), "nothing is stored before the job is polled");
+    wait_for(&s, job);
+    s.poll_persistence();
+    assert_eq!(s.project.transcripts[&item].words.len(), 6, "stored once the job finished");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.project.transcripts.contains_key(&item), "storing it was one undo step");
+
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap();
+    let job = r["job"].as_u64().unwrap();
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    wait_for(&s, job);
+    s.poll_persistence();
+    assert!(!s.project.transcripts.contains_key(&item), "a cancelled transcription stores nothing");
+}

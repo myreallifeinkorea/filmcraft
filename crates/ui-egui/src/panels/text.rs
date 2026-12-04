@@ -570,9 +570,14 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
     if words.is_empty() {
-        empty_transcript(app, ui, rect, &mut actions);
-        run(app, ui, actions);
+        empty_transcript(app, ui, rect);
         return;
+    }
+    // a transcription that finished while the words were shown is done with
+    if let Some(id) = app.ui.transcript_job
+        && app.session.jobs.iter().find(|j| j.id == id).is_none_or(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+    {
+        app.ui.transcript_job = None;
     }
     let sel = app.ui.transcript_sel.filter(|(a, b)| *a < words.len() && *b < words.len());
     let (sa, sb) = sel.map(|(a, b)| (a.min(b), a.max(b))).unzip();
@@ -661,10 +666,30 @@ enum ModelState {
     Missing { name: String, size: u64, license: String, source: String },
     /// The download is running: fraction done and status line.
     Downloading { frac: f32, status: String },
+    /// A transcription is running in the background: fraction done and status line.
+    Transcribing { frac: f32, status: String },
 }
 
 fn model_state(app: &mut FilmcraftApp) -> ModelState {
     use std::sync::atomic::Ordering;
+    if let Some(id) = app.ui.transcript_job {
+        match app.session.jobs.iter().find(|j| j.id == id) {
+            Some(j) if !j.progress.finished.load(Ordering::Relaxed) => {
+                let status = j.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                let status = if status.is_empty() { "Starting".to_string() } else { status };
+                return ModelState::Transcribing { frac: j.progress.fraction(), status };
+            }
+            Some(j) => {
+                if let Some(Err(e)) = &*j.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                    && !j.progress.cancel.load(Ordering::Relaxed)
+                {
+                    app.ui.transcript_download_error = Some(e.clone());
+                }
+                app.ui.transcript_job = None;
+            }
+            None => app.ui.transcript_job = None,
+        }
+    }
     if let Some(id) = app.ui.transcript_download_job {
         match app.session.jobs.iter().find(|j| j.id == id) {
             Some(j) if !j.progress.finished.load(Ordering::Relaxed) => {
@@ -709,7 +734,7 @@ fn wrapped(ui: &egui::Ui, text: &str, font: egui::FontId, colour: Color32, centr
 
 /// The Transcript tab with no words yet: download the speech model if it is missing, then
 /// transcribe the sequence.
-fn empty_transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<(String, Value)>) {
+fn empty_transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let c = rect.center();
     icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 70.0), vec2(40.0, 40.0)), Icon::Captions, t.text_dim);
@@ -754,18 +779,22 @@ fn empty_transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, actio
                 }
             }
         }
-        ModelState::Downloading { frac, status } => {
+        ModelState::Downloading { frac, status } | ModelState::Transcribing { frac, status } => {
+            let (job, what) = match app.ui.transcript_job {
+                Some(j) => (Some(j), "transcription"),
+                None => (app.ui.transcript_download_job, "speech model download"),
+            };
             wrapped(ui, &status, Tokens::ui(12.0), t.text_dim, c.x, c.y - 16.0, (rect.width() - 40.0).max(120.0));
             let bar = Rect::from_center_size(c + vec2(0.0, 22.0), vec2(240.0, 8.0));
             ui.painter().rect_filled(bar, 4.0, t.separator);
             ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac.clamp(0.0, 1.0), bar.height())), 4.0, t.accent);
             ui.painter().text(c + vec2(0.0, 38.0), Align2::CENTER_CENTER, format!("{:.0} %", frac * 100.0), Tokens::ui(11.0), t.text_dim);
-            app.auto.add("text.transcript.downloadProgress", bar, &format!("Speech model download progress {:.0} %", frac * 100.0));
+            app.auto.add("text.transcript.progress", bar, &format!("{what} progress {:.0} %", frac * 100.0));
             let r = Rect::from_center_size(c + vec2(0.0, 62.0), vec2(120.0, 24.0));
-            let resp = button(ui, r, "text.transcript.cancelDownload", tl!("Cancel"), true);
-            app.auto.add("text.transcript.cancelDownload", r, "Cancel download");
+            let resp = button(ui, r, "text.transcript.cancel", tl!("Cancel"), true);
+            app.auto.add("text.transcript.cancel", r, &format!("Cancel {what}"));
             if resp.clicked()
-                && let Some(id) = app.ui.transcript_download_job
+                && let Some(id) = job
                 && let Some(j) = app.session.jobs.iter().find(|j| j.id == id)
             {
                 j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -787,8 +816,15 @@ fn empty_transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, actio
             if let Some(e) = app.auto.elements.last_mut() {
                 e.enabled = Some(available);
             }
+            if let Some(e) = &app.ui.transcript_download_error {
+                wrapped(ui, &tlf!("Transcription failed: {e}", e = e), Tokens::ui(11.0), t.danger, c.x, r.max.y + 10.0, (rect.width() - 40.0).max(120.0));
+            }
             if available && resp.clicked() {
-                actions.push(("transcript.generate".into(), json!({})));
+                app.ui.transcript_download_error = None;
+                match app.session.execute("transcript.generate", json!({"wait": false})) {
+                    Ok(r) => app.ui.transcript_job = r["job"].as_u64(),
+                    Err(e) => app.ui.transcript_download_error = Some(e.to_string()),
+                }
             } else if !available {
                 resp.on_hover_text(note);
             }
