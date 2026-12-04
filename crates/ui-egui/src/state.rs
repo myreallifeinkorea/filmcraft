@@ -538,6 +538,12 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Transcript: the running speech-model download job (`transcript.downloadModel`).
+    #[serde(skip)]
+    pub transcript_download_job: Option<u64>,
+    /// Text panel ▸ Transcript: why the last speech-model download failed, shown until the next try.
+    #[serde(skip)]
+    pub transcript_download_error: Option<String>,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -1064,6 +1070,8 @@ impl Default for UiState {
             caption_search: String::new(),
             transcript_sel: None,
             transcript_search: String::new(),
+            transcript_download_job: None,
+            transcript_download_error: None,
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),

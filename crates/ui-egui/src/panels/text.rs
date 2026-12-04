@@ -570,36 +570,7 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
     if words.is_empty() {
-        let c = rect.center();
-        icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 70.0), vec2(40.0, 40.0)), Icon::Captions, t.text_dim);
-        ui.painter().text(c - vec2(0.0, 30.0), Align2::CENTER_CENTER, tl!("Transcribe sequence"), Tokens::semibold(16.0), t.text);
-        let available = filmcraft_speech_available(app);
-        let note = if available {
-            tl!("Speech-to-text turns the dialogue into editable text.")
-        } else {
-            tl!("This build has no speech-to-text; import a transcript with transcript.set.")
-        };
-        ui.painter().text(c - vec2(0.0, 8.0), Align2::CENTER_CENTER, note, Tokens::ui(12.0), t.text_dim);
-        let r = Rect::from_center_size(c + vec2(0.0, 26.0), vec2(200.0, 26.0));
-        // without speech-to-text the button is shown disabled: it looked ready and a click did
-        // nothing visible (the refusal only flashed in the status bar, #2402)
-        let resp = ui.interact(r, egui::Id::unique("text.transcript.generate"), if available { Sense::click() } else { Sense::hover() });
-        let fill = match (available, resp.hovered()) {
-            (false, _) => t.separator,
-            (true, true) => t.accent_hover,
-            (true, false) => t.accent,
-        };
-        ui.painter().rect_filled(r, 13.0, fill);
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, tl!("Transcribe"), Tokens::semibold(12.0), if available { Color32::WHITE } else { t.text_dim });
-        app.auto.add("text.transcript.generate", r, "Transcribe");
-        if let Some(e) = app.auto.elements.last_mut() {
-            e.enabled = Some(available);
-        }
-        if available && resp.clicked() {
-            actions.push(("transcript.generate".into(), json!({})));
-        } else if !available {
-            resp.on_hover_text(note);
-        }
+        empty_transcript(app, ui, rect, &mut actions);
         run(app, ui, actions);
         return;
     }
@@ -680,6 +651,149 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     });
     run(app, ui, actions);
+}
+
+/// The speech model transcription would use, and whether it still has to be downloaded.
+enum ModelState {
+    /// Transcription can run now (the model is on disk, or the host installed a recogniser).
+    Ready,
+    /// The default model has to be downloaded first: its name, size in bytes, licence and source.
+    Missing { name: String, size: u64, license: String, source: String },
+    /// The download is running: fraction done and status line.
+    Downloading { frac: f32, status: String },
+}
+
+fn model_state(app: &mut FilmcraftApp) -> ModelState {
+    use std::sync::atomic::Ordering;
+    if let Some(id) = app.ui.transcript_download_job {
+        match app.session.jobs.iter().find(|j| j.id == id) {
+            Some(j) if !j.progress.finished.load(Ordering::Relaxed) => {
+                let status = j.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                return ModelState::Downloading { frac: j.progress.fraction(), status };
+            }
+            Some(j) => {
+                if let Some(Err(e)) = &*j.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+                    app.ui.transcript_download_error = Some(e.clone());
+                }
+                app.ui.transcript_download_job = None;
+            }
+            None => app.ui.transcript_download_job = None,
+        }
+    }
+    if app.session.transcriber.is_some() {
+        return ModelState::Ready;
+    }
+    let Ok(list) = app.session.execute("transcript.models", json!({})) else { return ModelState::Ready };
+    let models = list["models"].as_array().cloned().unwrap_or_default();
+    let default = list["default"].as_str().unwrap_or("whisper-base");
+    match models.iter().find(|m| m["id"] == default) {
+        Some(m) if m["installed"] == false => ModelState::Missing {
+            name: m["name"].as_str().unwrap_or(default).to_string(),
+            size: m["size"].as_u64().unwrap_or(0),
+            license: m["license"].as_str().unwrap_or_default().to_string(),
+            source: m["source"].as_str().unwrap_or_default().to_string(),
+        },
+        _ => ModelState::Ready,
+    }
+}
+
+/// Paint `text` wrapped to `width`, centred on `centre_x` with its top at `top`; returns its bottom.
+fn wrapped(ui: &egui::Ui, text: &str, font: egui::FontId, colour: Color32, centre_x: f32, top: f32, width: f32) -> f32 {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, width);
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    let bottom = top + galley.size().y;
+    ui.painter().galley(egui::pos2(centre_x, top), galley, colour);
+    bottom
+}
+
+/// The Transcript tab with no words yet: download the speech model if it is missing, then
+/// transcribe the sequence.
+fn empty_transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<(String, Value)>) {
+    let t = app.tokens;
+    let c = rect.center();
+    icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 70.0), vec2(40.0, 40.0)), Icon::Captions, t.text_dim);
+    ui.painter().text(c - vec2(0.0, 30.0), Align2::CENTER_CENTER, tl!("Transcribe sequence"), Tokens::semibold(16.0), t.text);
+    let available = filmcraft_speech_available(app);
+    let state = if available { model_state(app) } else { ModelState::Ready };
+    let button = |ui: &mut egui::Ui, r: Rect, id: &str, label: &str, enabled: bool| {
+        let resp = ui.interact(r, egui::Id::unique(id), if enabled { Sense::click() } else { Sense::hover() });
+        let fill = match (enabled, resp.hovered()) {
+            (false, _) => t.separator,
+            (true, true) => t.accent_hover,
+            (true, false) => t.accent,
+        };
+        ui.painter().rect_filled(r, 13.0, fill);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(12.0), if enabled { Color32::WHITE } else { t.text_dim });
+        resp
+    };
+    let note_pos = c - vec2(0.0, 8.0);
+    match state {
+        ModelState::Missing { name, size, license, source } => {
+            let width = (rect.width() - 40.0).max(120.0);
+            let note = tlf!("Transcription runs on this computer. It needs the {name} speech model, downloaded once.", name = name);
+            let below = wrapped(ui, &note, Tokens::ui(12.0), t.text_dim, c.x, c.y - 16.0, width);
+            let mb = (size as f64 / 1e6).round();
+            let r = Rect::from_center_size(egui::pos2(c.x, below + 22.0), vec2(240.0, 26.0));
+            let label = tlf!("Download speech model ({mb} MB)", mb = mb);
+            let resp = button(ui, r, "text.transcript.downloadModel", &label, true);
+            app.auto.add("text.transcript.downloadModel", r, &label);
+            let (msg, colour) = match &app.ui.transcript_download_error {
+                Some(e) => (tlf!("The download failed: {e}", e = e), t.danger),
+                None => (
+                    tlf!("Licence: {license}. Source: {source}. Every file is checked against a pinned SHA-256.", license = license, source = source),
+                    t.text_dim,
+                ),
+            };
+            wrapped(ui, &msg, Tokens::ui(11.0), colour, c.x, r.max.y + 10.0, width);
+            if resp.clicked() {
+                app.ui.transcript_download_error = None;
+                match app.session.execute("transcript.downloadModel", json!({})) {
+                    Ok(r) => app.ui.transcript_download_job = r["job"].as_u64(),
+                    Err(e) => app.ui.transcript_download_error = Some(e.to_string()),
+                }
+            }
+        }
+        ModelState::Downloading { frac, status } => {
+            wrapped(ui, &status, Tokens::ui(12.0), t.text_dim, c.x, c.y - 16.0, (rect.width() - 40.0).max(120.0));
+            let bar = Rect::from_center_size(c + vec2(0.0, 22.0), vec2(240.0, 8.0));
+            ui.painter().rect_filled(bar, 4.0, t.separator);
+            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac.clamp(0.0, 1.0), bar.height())), 4.0, t.accent);
+            ui.painter().text(c + vec2(0.0, 38.0), Align2::CENTER_CENTER, format!("{:.0} %", frac * 100.0), Tokens::ui(11.0), t.text_dim);
+            app.auto.add("text.transcript.downloadProgress", bar, &format!("Speech model download progress {:.0} %", frac * 100.0));
+            let r = Rect::from_center_size(c + vec2(0.0, 62.0), vec2(120.0, 24.0));
+            let resp = button(ui, r, "text.transcript.cancelDownload", tl!("Cancel"), true);
+            app.auto.add("text.transcript.cancelDownload", r, "Cancel download");
+            if resp.clicked()
+                && let Some(id) = app.ui.transcript_download_job
+                && let Some(j) = app.session.jobs.iter().find(|j| j.id == id)
+            {
+                j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        ModelState::Ready => {
+            let note = if available {
+                tl!("Speech-to-text turns the dialogue into editable text.")
+            } else {
+                tl!("This build has no speech-to-text; import a transcript with transcript.set.")
+            };
+            ui.painter().text(note_pos, Align2::CENTER_CENTER, note, Tokens::ui(12.0), t.text_dim);
+            let r = Rect::from_center_size(c + vec2(0.0, 26.0), vec2(200.0, 26.0));
+            // without speech-to-text the button is shown disabled: it looked ready and a click did
+            // nothing visible (the refusal only flashed in the status bar, #2402)
+            let resp = button(ui, r, "text.transcript.generate", tl!("Transcribe"), available);
+            app.auto.add("text.transcript.generate", r, "Transcribe");
+            if let Some(e) = app.auto.elements.last_mut() {
+                e.enabled = Some(available);
+            }
+            if available && resp.clicked() {
+                actions.push(("transcript.generate".into(), json!({})));
+            } else if !available {
+                resp.on_hover_text(note);
+            }
+        }
+    }
 }
 
 fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {
